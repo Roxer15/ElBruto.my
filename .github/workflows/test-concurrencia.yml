@@ -1,0 +1,25 @@
+name: Test concurrencia (8 jobs)
+
+# Diagnóstico: lanza 8 jobs que duermen 2 minutos.
+# - Si ves 8 "in_progress" a la vez -> el límite de la org ya es >= 8.
+# - Si ves 5 "in_progress" y 3 "queued" -> sigue limitada a 5.
+# No toca estado ni secretos; puedes borrar este archivo cuando termines.
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test:
+    name: "job ${{ matrix.n }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        n: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - name: Esperar 2 minutos
+        run: sleep 120

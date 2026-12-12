@@ -1,0 +1,132 @@
+name: ElBruto PHI
+
+# 15 workers en paralelo. Cada uno tiene su propio archivo de estado
+# (estado/shard_XX.json.enc), así corren sin pisarse.
+#
+# Al cambiar el número de shards hay que rebalancear el estado una vez:
+#   Actions -> "Rebalancear estado" -> Run workflow -> shards = 15.
+# Ese workflow descifra, reparte y vuelve a cifrar con ESTADO_PASS.
+# El candado de concurrencia impide que corra a la vez que este.
+
+on:
+  workflow_dispatch:
+    inputs:
+      accion:
+        description: "Qué hacer en cada worker"
+        type: choice
+        options:
+          - entrenar
+          - subir
+          - crear
+          - estado
+        default: entrenar
+      nivel:
+        description: "Nivel objetivo del maestro (solo 'subir'; 999999 = sin límite)"
+        required: false
+        default: "999999"
+      maximo:
+        description: "Máx. alumnos nuevos POR worker (2000 = 10k total en la org)"
+        required: false
+        default: "2000"
+      cantidad:
+        description: "Alumnos a crear POR worker (solo 'crear')"
+        required: false
+        default: "10"
+      hilos:
+        description: "Hilos por worker (máx. 10)"
+        required: false
+        default: "10"
+      max_minutos:
+        description: "Minutos de trabajo antes de parar y dejar descansar (0 = sin límite)"
+        required: false
+        default: "50"
+      prefijo:
+        description: "Prefijo de los nombres nuevos"
+        required: false
+        default: "phi_"
+permissions:
+  contents: write
+
+# Evita que dos corridas completas se solapen sobre el mismo estado.
+concurrency:
+  group: elbruto-phi
+  cancel-in-progress: false
+
+jobs:
+  trabajar:
+    name: "worker ${{ matrix.shard }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: [0, 1]
+    steps:
+      - name: Descargar repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Configurar git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Elegir acción
+        id: modo
+        env:
+          ACCION_INPUT: ${{ github.event.inputs.accion }}
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          if [ -n "$ACCION_INPUT" ]; then
+            echo "accion=$ACCION_INPUT" >> "$GITHUB_OUTPUT"
+          elif [ "$SCHEDULE" = "20 8 * * *" ]; then
+            echo "accion=subir" >> "$GITHUB_OUTPUT"
+          else
+            echo "accion=entrenar" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trabajar
+        env:
+          SHARD: ${{ matrix.shard }}
+          MAESTRO: PHI
+          ACCION: ${{ steps.modo.outputs.accion }}
+          HILOS: ${{ github.event.inputs.hilos || '10' }}
+          MAX_MINUTOS: ${{ github.event.inputs.max_minutos || '50' }}
+          CICLOS: "1"
+          NIVEL: ${{ github.event.inputs.nivel || '999999' }}
+          MAXIMO: ${{ github.event.inputs.maximo || '2000' }}
+          CANTIDAD: ${{ github.event.inputs.cantidad || '10' }}
+          PREFIJO: ${{ github.event.inputs.prefijo || 'phi_' }}
+          ESTADO_PASS: ${{ secrets.ESTADO_PASS }}
+          PERMITIR_PLANO: ${{ vars.PERMITIR_PLANO || '0' }}
+        run: bash scripts/worker.sh
+
+  resumen:
+    name: "resumen"
+    needs: trabajar
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Estado combinado (solo lectura)
+        env:
+          MAESTRO: PHI
+          ESTADO_PASS: ${{ secrets.ESTADO_PASS }}
+          PERMITIR_PLANO: ${{ vars.PERMITIR_PLANO || '0' }}
+        run: bash scripts/fusionar.sh
